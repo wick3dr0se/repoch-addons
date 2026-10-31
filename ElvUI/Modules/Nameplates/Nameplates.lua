@@ -876,11 +876,12 @@ end
 --Two things happen here, deliberately at different rates.
 --
 --Alpha runs EVERY frame. ElvUI's fade manager animates a plate's parent alpha
---independently, and while a target exists this pins it back to 1. Gating that to
---the throttled rate let the fade win for a frame at a time and plates visibly
---flickered whenever something was targeted. Keep the unconditional SetAlpha(1)
---too: stock does that on purpose, and skipping it when alpha already reads 1
---changes the behaviour.
+--independently, and while a target exists this pins it back to 1, skipping the
+--write when the parent already reads 1. Gating the pin to the throttled rate let
+--the fade win for a frame at a time and plates visibly flickered whenever
+--something was targeted, which is why it stays outside the timer. The skip is
+--behaviourally inert: the fade writes its own alpha again on the next frame, so
+--the pin re-applies then.
 --
 --Everything else (mouseover/target state, unit info, threat, glow) is polled at
 --a fixed rate instead of once per rendered frame. That work was the single
