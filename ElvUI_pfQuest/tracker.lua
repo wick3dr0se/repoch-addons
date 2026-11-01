@@ -430,6 +430,23 @@ function tracker.DoLayout()
   width = min(width, 300) + 30
   tracker:SetHeight(height)
   tracker:SetWidth(width)
+
+  -- Register the mover from here, once the panel has a size. ElvUI sizes a mover
+  -- from its parent at the moment CreateMover runs, so registering at login gave
+  -- it no area to grab, and its OnSizeChanged hook then healed it the next time
+  -- the tracker changed size, which is why the frame appeared to become draggable
+  -- on its own mid session. dirtyWidth/dirtyHeight are kept in step with every
+  -- layout because that hook prefers them over the live size.
+  tracker.dirtyWidth, tracker.dirtyHeight = width, height
+
+  if not tracker.moverRegistered and tracker:IsShown() then
+    tracker.moverRegistered = true
+
+    local E = pfq.engine()
+    if E and E.CreateMover then
+      E:CreateMover(tracker, "pfQuestTrackerMover", "pfQuest Tracker", nil, nil, nil, "ALL,GENERAL")
+    end
+  end
 end
 
 ---------------------------------------------------------------------------
@@ -576,16 +593,16 @@ startup:SetScript("OnEvent", function(self)
   fontsize = tonumber(pfQuest_config["trackerfontsize"]) or 12
   entryheight = ceil(fontsize * 1.6)
 
-  -- position belongs to ElvUI now
-  local E = pfq.engine()
-  if E and E.CreateMover then
-    E:CreateMover(tracker, "pfQuestTrackerMover", "pfQuest Tracker", nil, nil, nil, "ALL,GENERAL")
-  end
+  -- the ElvUI mover is registered from DoLayout, once the tracker has a size
 
   if pfQuest_config["showtracker"] == "0" then
     tracker:Hide()
   else
     tracker:Show()
+    -- Show() only fires OnShow when the frame was hidden, and the tracker is
+    -- created shown, so the layout (and with it the mover registration) would not
+    -- run at login at all. Do it explicitly.
+    tracker.DoLayout()
   end
 
   self:UnregisterAllEvents()

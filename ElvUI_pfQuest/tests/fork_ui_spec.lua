@@ -227,7 +227,17 @@ env.pfDatabase = {
     return {}
   end,
 }
-env.ElvUI = { { media = {}, Border = 1, CreateMover = function() end, Libs = {} } }
+local moverCalls = {}
+env.ElvUI = { {
+  media = {}, Border = 1, Libs = {},
+  CreateMover = function(_, parent, name)
+    moverCalls[#moverCalls + 1] = {
+      name = name,
+      width = parent:GetWidth(),
+      height = parent:GetHeight(),
+    }
+  end,
+} }
 
 local function run(file, ...)
   local chunk = assert(loadstring(assert(io.open(FORK .. file):read("*a")), file))
@@ -272,6 +282,34 @@ check("duplicate title does not add a second row", count == 1)
 
 tracker.DoLayout()
 check("layout sizes the panel", tracker:GetHeight() > 0 and tracker:GetWidth() > 0)
+
+-- The ElvUI mover has to be registered with a real size: Movers.lua sizes it from
+-- the parent the moment CreateMover runs, so registering at login (before the
+-- tracker was laid out) produced a mover with no area to grab.
+local function trackerMovers()
+  local out = {}
+  for _, call in ipairs(moverCalls) do
+    if call.name == "pfQuestTrackerMover" then out[#out + 1] = call end
+  end
+  return out
+end
+
+local registered = trackerMovers()
+check("the mover is registered from the first layout, not at login",
+  #registered == 1, #registered)
+check("it is registered under the name ElvUI shows",
+  registered[1] and registered[1].name == "pfQuestTrackerMover", registered[1] and registered[1].name)
+check("and it gets the tracker's real size",
+  registered[1] and registered[1].width > 0 and registered[1].height > 0,
+  registered[1] and (registered[1].width .. "x" .. registered[1].height))
+
+tracker.DoLayout()
+check("a second layout does not register it twice", #trackerMovers() == 1, #trackerMovers())
+-- ElvUI's SizeChanged hook prefers dirtyWidth/dirtyHeight over the real size, so
+-- they have to follow every layout or the grab area freezes at the first one
+check("dirty size follows the layout, for ElvUI's resize hook",
+  tracker.dirtyWidth == tracker:GetWidth() and tracker.dirtyHeight == tracker:GetHeight(),
+  tostring(tracker.dirtyWidth) .. "x" .. tostring(tracker.dirtyHeight))
 
 -- quest giver mode filters non-nodes and skips taken quests
 tracker.mode = "GIVER_TRACKING"
