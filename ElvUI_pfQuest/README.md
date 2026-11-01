@@ -22,10 +22,12 @@ Neither works on Epoch without the other, so they ship as one addon: one TOC, on
 ## Rewritten UI
 
 - `tracker.lua` — ElvUI backdrop and font, ElvUI mover for the position, one shared 10 Hz ticker for the map-hover highlight instead of an `OnUpdate` per row. Same contract as upstream (`Reset`, `ButtonAdd`, `ButtonEvent`, `mode`).
-- `browser_elvui.lua` — ElvUI window, scroll frames and buttons, four tabs, live search, favourites. An empty search box browses the table instead of showing a blank window. Dropped on purpose: the per-item drop/vendor/reference sub-buttons and the alliance/horde row icons.
+- `browser_elvui.lua` — ElvUI window, four tabs, live search, favourites. Rows are a 15-row window that moves over the result rather than a `ScrollFrame`, because a scroll child anchored to its parent does not translate on 3.3.5a, and the scrollbar is a track and thumb owned by the addon because the skin engine gives a real `Slider` a second thumb texture. An empty search box browses the table instead of showing a blank window. Dropped on purpose: the per-item drop/vendor/reference sub-buttons and the alliance/horde row icons.
 - `wizard.lua` — first-run marker mode picker, ElvUI cards and a flat accent check box.
 - `options.lua` / `settings.lua` — the ElvUI settings page, generated from `pfQuest_defconfig`, and the `/pfq` command.
-- `menu.lua`, `journal.lua`, `elvui.lua` — every remaining frame is drawn with `pfq`.
+- `menu.lua`, `journal.lua`, `elvui.lua` — every remaining frame is drawn with `pfq`, which hands the work to ElvUI's own toolkit: `CreateBackdrop("Transparent")` for the material and the `E.mult` border, `FontTemplate` so text follows the player's ElvUI font and style, and `StyleButton` for the hover, push and checked feedback. The hand-rolled fallbacks only cover frames created before `E:Initialize()` and the headless specs.
+
+Quest state colours are not themed. Pins, the route arrow and the tracker highlight carry meaning: yellow for available, grey for complete, red through yellow to green for the direction you should face. The mint accent is chrome only, meaning borders, hover and selected labels.
 
 ## Not changed
 
@@ -36,6 +38,8 @@ Only enUS database files are vendored (other locale directories are removed to k
 ## Database
 
 The data is not ours to maintain. Base quests, NPCs, objects and items come from shagu's pfQuest verbatim; the Epoch overlay comes from pfQuest-epoch verbatim. Both are pinned in `data/upstream.lock` with a checksum per file, and `tests/db_provenance_spec.lua` fails if a vendored file is hand edited. Real corrections belong in [`data/local/`](data/local/README.md), applied after upstream, so a refresh cannot silently undo them. There the merge is by field, so a correction names only the fields that differ, and `"_"` deletes a field or a row. An epoch row replaces the row it targets, which is why their files restate every field.
+
+Warm-up follows session order, one subtable per idle step: the item names, then item rows, then quests, units and objects, so a first tooltip or a first browser open lands on a table that is already built. It starts ten seconds after login, one step every two seconds, and pauses in combat.
 
 At runtime the database ships packed. `db/packed/` holds one blob per table: `tools/pack_db.lua` builds the merged tables, packs nested values (spawn coordinates, drop tables, quest relations) into compact strings, and writes them as string constants. The client lexes those instead of compiling the sources, then builds a table the first time something reads it, and releases the blob. Login no longer pays for data a session never touches.
 

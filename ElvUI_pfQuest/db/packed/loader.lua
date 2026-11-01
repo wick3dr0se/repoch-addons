@@ -24,9 +24,22 @@ pfDB = pfDB or {}
 local WARMUP_DELAY = 10
 local WARMUP_STEP = 2
 
--- least urgent first: a tooltip matters more in the first minutes than a
--- profession window, and quests/units/objects are pulled in by the tracker anyway
-local WARMUP_ORDER = { "refloot", "professions", "items", "meta-tbc", "minimap-tbc" }
+-- Session order, not data size. A tooltip is the first thing that touches the
+-- database, then a browser open, and both hit a name table before a row table:
+-- measured first reads are items.enUS 20 ms, items.data 35, quests.enUS 29,
+-- quests.data 27, units.enUS 16, units.data 33, objects.enUS 9, objects.data 21.
+-- Warming by subtable keeps every idle step near 30 ms. The old order warmed a
+-- whole kind at a time and started with refloot (1.6 ms) and professions (0.3 ms)
+-- while a first quest tooltip still paid 27 to 56 ms in front of the player.
+local WARMUP_ORDER = {
+	{ "items", "enUS" }, { "items", "data" },
+	{ "quests", "enUS" }, { "quests", "data" },
+	{ "units", "enUS" }, { "units", "data" },
+	{ "objects", "enUS" }, { "objects", "data" },
+	{ "zones", "enUS" }, { "zones", "data" },
+	{ "refloot", "data" }, { "professions", "enUS" },
+	{ "areatrigger", "data" }, { "quests-itemreq", "data" },
+}
 
 local function decodeInstall(rows)
 	if pfDB_DECODE and pfDB_DECODE.install then
@@ -249,7 +262,7 @@ function pfDB.IsLoaded(kind, sub)
 	return rawget(entry, sub) ~= nil
 end
 
--- warm-up, one subtable-group per step so a frame never stalls
+-- warm-up, one subtable per step so a frame never stalls
 local warmup = CreateFrame("Frame")
 local elapsed, index = 0, 0
 
@@ -257,16 +270,31 @@ warmup:SetScript("OnUpdate", function(self, delta)
 	elapsed = elapsed + (delta or 0)
 	if elapsed < WARMUP_DELAY then return end
 
-	elapsed = elapsed - WARMUP_STEP
-	index = index + 1
-
-	local kind = WARMUP_ORDER[index]
-	if not kind then
-		self:SetScript("OnUpdate", nil)
+	-- never build a table mid-fight: a 30 ms step is a hitch in the rotation.
+	-- Park the clock at the threshold instead of letting it pile up, or the first
+	-- frame out of combat would drain the whole list one step per frame.
+	if InCombatLockdown and InCombatLockdown() then
+		elapsed = WARMUP_DELAY
 		return
 	end
 
-	if pfDB_PACKED[kind] and rawget(pfDB, kind) == nil then
-		pfDB.Load(kind)
+	elapsed = elapsed - WARMUP_STEP
+
+	-- walk until something actually needs building. A step already built by use
+	-- must not cost its own interval, or a busy session stalls the warm-up behind
+	-- tables it already has.
+	index = index + 1
+	local step = WARMUP_ORDER[index]
+	while step do
+		local kind, sub = step[1], step[2]
+		if not pfDB_PACKED[kind] or pfDB.IsLoaded(kind, sub) then
+			index = index + 1
+			step = WARMUP_ORDER[index]
+		else
+			pfDB.LoadSub(kind, sub)
+			return
+		end
 	end
+
+	self:SetScript("OnUpdate", nil)
 end)

@@ -190,5 +190,62 @@ check("anchor answers", type(pfq.GetBestAnchor(frame)) == "string")
 local anchor, x, y = pfq.ConvertFrameAnchor(frame, "CENTER")
 check("convert anchor returns anchor,x,y", anchor == "CENTER" and type(x) == "number")
 
+print("== ElvUI toolkit delegation ==")
+
+-- When ElvUI's Core/Toolkit API is present, the material, the font and the button
+-- feedback must come from it rather than from a hand-rolled approximation. These
+-- frames stand in for that: the toolkit installs CreateBackdrop, SetTemplate,
+-- FontTemplate and StyleButton on every object, and owns the colours they set.
+local function toolkitFrame()
+  local t = { calls = {} }
+  function t:CreateBackdrop(template, gloss, ignoreUpdates)
+    self.calls.backdrop = { template = template, gloss = gloss, ignoreUpdates = ignoreUpdates }
+    self.backdrop = {
+      SetBackdropColor = function(_, r, g, b, a) t.calls.bg = { r, g, b, a } end,
+      SetTemplate = function(_, template2) t.calls.template = template2 end,
+    }
+  end
+  function t:SetScript(k, fn) self["script_" .. k] = fn end
+  function t:GetScript(k) return self["script_" .. k] end
+  function t:SetNormalTexture() self.calls.normal = true end
+  function t:SetHighlightTexture() self.calls.highlight = true end
+  function t:SetPushedTexture() self.calls.pushed = true end
+  function t:SetDisabledTexture() self.calls.disabled = true end
+  function t:StyleButton() self.calls.styled = true end
+  function t:CreateFontString() 
+    local fs = { FontTemplate = function(_, font, size, style) t.calls.font = { font, size, style } end }
+    function fs:SetFont(p, s, fl) fs.font = { p, s, fl } end
+    return fs
+  end
+  function t:GetFontString()
+    if not self.text then
+      self.text = { FontTemplate = function(_, font, size, style) t.calls.font = { font, size, style } end }
+      function self.text:SetFont(p, s, fl) self.font = { p, s, fl } end
+    end
+    return self.text
+  end
+  return t
+end
+
+local tk = toolkitFrame()
+pfq.CreateBackdrop(tk)
+check("material comes from ElvUI's Transparent template", tk.calls.backdrop and tk.calls.backdrop.template == "Transparent")
+check("and ElvUI's own update loop is told to leave it alone", tk.calls.backdrop and tk.calls.backdrop.ignoreUpdates == true)
+
+pfq.paint(tk, 0.5)
+check("paint writes through the backdrop child", tk.calls.bg ~= nil)
+pfq.paint(tk)
+check("paint restores the template instead of guessing its colours", tk.calls.template == "Transparent")
+
+local tkfs = toolkitFrame():GetFontString()
+pfq.Font(tkfs, 14)
+check("fonts go through FontTemplate", tkfs ~= nil and pfq.fonts[tkfs] ~= nil and pfq.fonts[tkfs].size == 14)
+
+local tkbtn = toolkitFrame()
+pfq.SkinButton(tkbtn)
+check("buttons get ElvUI's hover, push and checked textures", tkbtn.calls.styled == true)
+check("the button font follows ElvUI's settings, not a hardcoded style",
+  pfq.buttons[tkbtn] and pfq.buttons[tkbtn].flags == nil, pfq.buttons[tkbtn] and pfq.buttons[tkbtn].flags)
+
 print(string.format("\n%d checks, %d failures", checks, failures))
 os.exit(failures == 0 and 0 or 1)

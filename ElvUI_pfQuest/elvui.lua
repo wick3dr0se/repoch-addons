@@ -16,7 +16,12 @@
       pfq.Font(), which records the string so Refresh() can re-font it after
       login. :SetFont() called by hand would keep the fallback font forever.
 
-    Layout is pfQuest's. This module owns material and color only.
+    Layout is pfQuest's. Material, font and button feedback are ElvUI's: when its
+    Core/Toolkit API is present the module delegates to CreateBackdrop/SetTemplate,
+    FontTemplate and StyleButton instead of approximating them, so a pfQuest frame
+    gets the same blank-texture edge, the same E.mult border and the same hover
+    wash as a native ElvUI panel. The fallbacks below are for the frames that exist
+    before login and for the headless specs.
 ]]
 
 local pfq = {}
@@ -100,20 +105,45 @@ end
 pfq.resolveFrame = resolveFrame
 
 function pfq.paint(f, alpha)
-  if not f or not f.SetBackdropColor then return end
-  local r, g, b, a = bgColor()
-  f:SetBackdropColor(r, g, b, alpha or a)
-  local br, bg, bb, ba = borderColor()
-  f:SetBackdropBorderColor(br, bg, bb, ba)
+  f = resolveFrame(f)
+  if not f then return end
+
+  -- with the toolkit the material lives on f.backdrop, which is a frame of its
+  -- own; a manually set backdrop is a plain table and belongs on f
+  local target = (f.backdrop and f.backdrop.SetBackdropColor) and f.backdrop or f
+  if not target.SetBackdropColor then return end
+
+  if alpha then
+    local r, g, b = bgColor()
+    target:SetBackdropColor(r, g, b, alpha)
+  elseif type(target.SetTemplate) == "function" and target ~= f then
+    -- restore ElvUI's own template colours rather than guessing them
+    target:SetTemplate("Transparent", nil, true)
+  else
+    local r, g, b, a = bgColor()
+    target:SetBackdropColor(r, g, b, a)
+    local br, bg, bb, ba = borderColor()
+    if target.SetBackdropBorderColor then target:SetBackdropBorderColor(br, bg, bb, ba) end
+  end
 end
 
 ---------------------------------------------------------------------------
 -- fonts (tracked so they can follow ElvUI after login)
 ---------------------------------------------------------------------------
 
+-- FontTemplate(font, size, style) with nil font and nil style means "whatever the
+-- player set in ElvUI", which is what a native panel does. Passing OUTLINE by
+-- hand would ignore their choice.
 function pfq.Font(fontstring, size, flags)
   if not fontstring or not fontstring.SetFont then return end
   size = tonumber(size) or pfq.fontSize
+
+  if type(fontstring.FontTemplate) == "function" then
+    fontstring:FontTemplate(nil, size, flags)
+    fonts[fontstring] = { size = size, flags = flags }
+    return
+  end
+
   fontstring:SetFont(pfq.font, size, flags or "OUTLINE")
   fonts[fontstring] = { size = size, flags = flags or "OUTLINE" }
 end
@@ -122,9 +152,29 @@ end
 -- frames and buttons
 ---------------------------------------------------------------------------
 
+-- ElvUI's Core/Toolkit installs CreateBackdrop, SetTemplate and FontTemplate on
+-- every frame object, and those are what give its own panels their look: the
+-- blank-texture edge, E.mult edge size, the inner/outer border frames in non pixel
+-- mode, and the palette from E.media. Reimplementing that was an approximation,
+-- so when the toolkit is present we simply use it. ignoreUpdates is set because
+-- this addon repaints on its own events (hover, Refresh) and ElvUI's update loop
+-- would otherwise fight the accent border.
 function pfq.CreateBackdrop(f, inset, legacy, transp)
   f = resolveFrame(f)
-  if not f or not f.SetBackdrop then return end
+  if not f then return end
+
+  if type(f.CreateBackdrop) == "function" then
+    f:CreateBackdrop("Transparent", nil, true)
+    local bd = f.backdrop
+    if bd and transp and bd.SetBackdropColor then
+      local r, g, b = bgColor()
+      bd:SetBackdropColor(r, g, b, transp)
+    end
+    backdrops[f] = transp or false
+    return
+  end
+
+  if not f.SetBackdrop then return end
 
   local tex = blankTex()
   f:SetBackdrop({
@@ -143,11 +193,10 @@ function pfq.SetButtonFont(button, font, size, flags)
   button = resolveFrame(button)
   if not button then return end
   size = tonumber(size) or pfq.fontSize
-  flags = flags or "OUTLINE"
 
   if button.SetFont then
     -- vanilla/tbc style button, font lives on the button itself
-    button:SetFont(pfq.font, size, flags)
+    button:SetFont(pfq.font, size, flags or "OUTLINE")
   else
     local text = button.GetFontString and button:GetFontString()
     if not text and button.CreateFontString then
@@ -183,6 +232,14 @@ function pfq.SkinButton(button, cr, cg, cb)
   button:SetPushedTexture(nil)
   button:SetDisabledTexture(nil)
 
+  -- ElvUI's own button feedback: a white 0.3 wash inside the frame on hover, a
+  -- yellow one on push, and a checked texture when the button is checkable. The
+  -- accent border stays as the identity cue, which is the one thing this addon
+  -- adds on top of the native look.
+  if type(button.StyleButton) == "function" then
+    button:StyleButton()
+  end
+
   -- pfQuest's handlers read the 3.3.5 globals (this/arg1), so call them with no
   -- arguments, the way pfUI did
   local enter = button:GetScript("OnEnter")
@@ -198,7 +255,7 @@ function pfq.SkinButton(button, cr, cg, cb)
     pfq.paint(button)
   end)
 
-  pfq.SetButtonFont(button, pfq.font, pfq.fontSize, "OUTLINE")
+  pfq.SetButtonFont(button, nil, pfq.fontSize)
 end
 
 function pfq.SetButtonFontColor(button, r, g, b, a)
@@ -392,7 +449,7 @@ function pfq.Refresh()
 
   for button in pairs(buttons) do
     if type(button) == "table" then
-      pfq.SetButtonFont(button, pfq.font, (buttons[button] or {}).size, (buttons[button] or {}).flags)
+      pfq.SetButtonFont(button, nil, (buttons[button] or {}).size, (buttons[button] or {}).flags)
     end
   end
 

@@ -120,16 +120,6 @@ end)())
 -- warm-up
 ---------------------------------------------------------------------------
 
-check("a warm-up frame exists with an OnUpdate", warmFrame ~= nil and type(warmFrame.scripts.OnUpdate) == "function")
-
-local pendingBefore = pfDB.IsLoaded("refloot")
-for _ = 1, 5 do warmFrame.scripts.OnUpdate(warmFrame, 0.1) end
-check("nothing happens before the warm-up delay", pfDB.IsLoaded("refloot") == pendingBefore)
-
----------------------------------------------------------------------------
--- sharded row tables
----------------------------------------------------------------------------
-
 print("== shards ==")
 
 -- an id to look for, from the eager name table
@@ -168,6 +158,87 @@ check("Load builds the remaining shards", packedShards() == 0, packedShards())
 
 pfDB.Load("units")
 check("Load builds the remaining shards", packedShards() == 0, packedShards())
+
+check("a warm-up frame exists with an OnUpdate", warmFrame ~= nil and type(warmFrame.scripts.OnUpdate) == "function")
+
+-- The warm-up walks a priority list of single subtables, in the order a session
+-- touches them. Record one step at a time, so the order itself is pinned.
+local shipped = {}
+for kind in next, env.pfDB_PACKED do
+	for sub in next, env.pfDB_PACKED[kind].subs do shipped[kind .. "." .. sub] = true end
+end
+
+local function loadedList()
+	local out = {}
+	for name in next, shipped do
+		local kind, sub = name:match("^(.+)%.(.+)$")
+		if pfDB.IsLoaded(kind, sub) then out[#out + 1] = name end
+	end
+	table.sort(out)
+	return out
+end
+
+local function advance(delta)
+	local before = {}
+	for _, name in ipairs(loadedList()) do before[name] = true end
+	local t0 = os.clock()
+	warmFrame.scripts.OnUpdate(warmFrame, delta)
+	local ms = (os.clock() - t0) * 1000
+	local added = {}
+	for _, name in ipairs(loadedList()) do
+		if not before[name] then added[#added + 1] = name end
+	end
+	return added, ms
+end
+
+for _ = 1, 9 do
+	local added = advance(0.1)
+	check("nothing is built before the warm-up delay", #added == 0, added[1])
+end
+
+-- items and zones were built earlier in this file, so the first urgency is quests
+local added, firstStepMs = advance(10)
+check("the first step builds one subtable, not a whole kind", #added == 1, table.concat(added, ","))
+check("and it is the name table a tooltip asks for", added[1] == "quests.enUS", added[1])
+print(string.format("       first warm-up step %.1f ms", firstStepMs))
+
+-- a step is a 20-35 ms build, so it must not land mid-fight, and it must not
+-- burst out of combat either: the clock parks at the threshold
+local shippedCount = 0
+for _ in next, shipped do shippedCount = shippedCount + 1 end
+
+env.InCombatLockdown = function() return true end
+for _ = 1, 20 do advance(2) end
+check("nothing is built while the player is in combat", #loadedList() < shippedCount,
+	#loadedList() .. "/" .. shippedCount)
+env.InCombatLockdown = function() return false end
+local afterCombat = advance(0.05)
+check("one step lands on the first idle frame, not the whole list", #afterCombat == 1, #afterCombat)
+
+local steps = { added[1] }
+for _, name in ipairs(afterCombat) do steps[#steps + 1] = name end
+local guard = 0
+while warmFrame.scripts.OnUpdate and guard < 50 do
+	guard = guard + 1
+	local more = advance(2)
+	for _, name in ipairs(more) do steps[#steps + 1] = name end
+	check("a warm-up step builds at most one subtable", #more <= 1, table.concat(more, ","))
+end
+
+check("the warm-up stops when the list is exhausted", warmFrame.scripts.OnUpdate == nil)
+check("the first two steps are the tooltip name table, then the list rows",
+	steps[1] == "quests.enUS" and steps[2] == "quests.data", table.concat(steps, ","))
+check("every name table is warmed before its row table", (function()
+	local pos = {}
+	for i, name in ipairs(steps) do pos[name] = i end
+	for kind in next, env.pfDB_PACKED do
+		local names, rows = pos[kind .. ".enUS"], pos[kind .. ".data"]
+		if names and rows and names > rows then return false end
+	end
+	return true
+end)(), table.concat(steps, ","))
+
+check("every shipped subtable is warm by the end", #loadedList() == shippedCount, #loadedList() .. "/" .. shippedCount)
 
 print(string.format("\n%d checks, %d failures", checks, failures))
 os.exit(failures == 0 and 0 or 1)
